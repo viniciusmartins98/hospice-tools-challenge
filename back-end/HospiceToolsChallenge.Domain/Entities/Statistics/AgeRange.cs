@@ -6,6 +6,8 @@
 
         public int? To { get; set; }
 
+        public string Label => To.HasValue ? $"{From} - {To}" : $"{From}+";
+
         public AgeRange() {}
 
         public AgeRange(int from, int? to) {
