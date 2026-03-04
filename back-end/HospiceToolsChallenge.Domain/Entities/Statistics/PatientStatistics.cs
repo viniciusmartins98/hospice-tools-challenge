@@ -18,7 +18,7 @@
 
         public PatientFavoriteColorCountByAgeRange[] FavoriteColorPatientsCountByAgeRange { get; set; }
 
-        public AgeRange[] GetAllAgeRanges()
+        public static AgeRange[] GetAllAgeRanges()
         {
             return [
                 new AgeRange(0, 18),

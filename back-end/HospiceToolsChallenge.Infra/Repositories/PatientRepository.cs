@@ -58,80 +58,118 @@ namespace HospiceToolsChallenge.Infra.Repositories
                 .ExecuteDeleteAsync(cancellationToken);
         }
 
-        public async Task<PatientStatistics> GetPatientStatisticsAsync(CancellationToken cancellationToken)
-        {
-            PatientStatistics patientStatistics = new();
+        public async Task<PatientStatistics> GetPatientStatisticsAsync(CancellationToken cancellationToken) {
+            var counts = await dbContext.PatientDb
+                .GroupBy(p => 1)
+                .Select(g => new {
+                    TotalCount = g.Count(),
+                    MaleCount = g.Count(p => p.Gender == GenderEnum.Male.ToString()),
+                    FemaleCount = g.Count(p => p.Gender == GenderEnum.Female.ToString()),
+                    WithColorCount = g.Count(p => p.FavoriteColor != null),
+                    WithoutColorCount = g.Count(p => p.FavoriteColor == null)
+                })
+                .FirstOrDefaultAsync(cancellationToken);
 
-            // List patients age and favorite color only
-            var patientAgeAndFavoriteColors = await dbContext.PatientDb
-                .Select(p => new { p.Age, p.FavoriteColor, p.Gender })
-                .ToListAsync(cancellationToken);
+            var countByColor = await GetPatientsCountByColorAsync(cancellationToken);
+            var countByColorAndGender = await GetPatientsCountByColorAndGenderAsync(cancellationToken);
+            var countByAgeRange = await GetFavoriteColorCountByAgeRangeAsync(cancellationToken);
 
-            // Get patients count grouped by color
-            var patientsCountByColor = patientAgeAndFavoriteColors
-                .Where(x => x.FavoriteColor != null)
-                .GroupBy(p => new { p.FavoriteColor.Id, p.FavoriteColor })
+
+            return new PatientStatistics {
+                PatientsCount = counts?.TotalCount ?? 0,
+                MaleCount = counts?.MaleCount ?? 0,
+                FemaleCount = counts?.FemaleCount ?? 0,
+                PatientsWithColorCount = counts?.WithColorCount ?? 0,
+                PatientsWithNoColorsCount = counts?.WithoutColorCount ?? 0,
+                PatientsCountByColor = countByColor,
+                PatientsCountByColorAndGender = countByColorAndGender,
+                FavoriteColorPatientsCountByAgeRange = countByAgeRange
+            };
+        }
+
+        private async Task<PatientCountByColor[]> GetPatientsCountByColorAsync(CancellationToken cancellationToken) {
+            return await dbContext.PatientDb
+                .Where(p => p.FavoriteColor != null)
+                .GroupBy(p => new
+                {
+                    p.FavoriteColor.Id,
+                    p.FavoriteColor.HexCode,
+                    p.FavoriteColor.Name
+                })
                 .Select(g => new PatientCountByColor
                 {
-                    Color = new Color
-                    {
-                        Id = g.Key.FavoriteColor.Id,
-                        HexCode = g.Key.FavoriteColor.HexCode,
-                        Name = g.Key.FavoriteColor.Name,
+                    Color = new Color {
+                        Id = g.Key.Id,
+                        HexCode = g.Key.HexCode,
+                        Name = g.Key.Name
                     },
                     PatientsCount = g.Count()
                 })
                 .OrderByDescending(x => x.PatientsCount)
-                .ToArray();
+                .ToArrayAsync(cancellationToken);
+        }
 
-            // Get patients count grouped by color and gender
-            var patientsCountByColorAndGender = patientAgeAndFavoriteColors
-                .Where(x => x.FavoriteColor != null && x.Gender != null)
-                .GroupBy(p => new { p.Gender, p.FavoriteColor })
-                .Select(g => new PatientCountByColorAndGender
-                {
-                    Color = new Color
-                    {
-                        Id = g.Key.FavoriteColor.Id,
-                        HexCode = g.Key.FavoriteColor.HexCode,
-                        Name = g.Key.FavoriteColor.Name
+        private async Task<PatientCountByColorAndGender[]> GetPatientsCountByColorAndGenderAsync(CancellationToken cancellationToken) {
+            return await dbContext.PatientDb
+                .Where(p => p.FavoriteColor != null && p.Gender != null)
+                .GroupBy(p => new {
+                    p.Gender,
+                    p.FavoriteColor.Id,
+                    p.FavoriteColor.HexCode,
+                    p.FavoriteColor.Name
+                })
+                .Select(g => new PatientCountByColorAndGender {
+                    Color = new Color {
+                        Id = g.Key.Id,
+                        HexCode = g.Key.HexCode,
+                        Name = g.Key.Name
                     },
                     PatientsCount = g.Count(),
                     Gender = Enum.Parse<GenderEnum>(g.Key.Gender)
                 })
                 .OrderByDescending(x => x.PatientsCount)
-                .ToArray();
+                .ToArrayAsync(cancellationToken);
+        }
 
-            // List patient by age ranges and count the favorite colors for each age range
-            AgeRange[] ageRanges = patientStatistics.GetAllAgeRanges();
-            var favoriteColorPatientCountByAgeRange = patientAgeAndFavoriteColors
+        private async Task<PatientFavoriteColorCountByAgeRange[]> GetFavoriteColorCountByAgeRangeAsync(
+            CancellationToken cancellationToken) {
+            var ageRanges = PatientStatistics.GetAllAgeRanges();
+
+            var results = await dbContext.PatientDb
                 .Where(p => p.FavoriteColor != null)
-                .Select(p => new
-                {
-                    p.FavoriteColor,
-                    AgeRange = ageRanges.FirstOrDefault(r => p.Age >= r.From && (r.To == null || p.Age <= r.To))
+                .GroupBy(p => new {
+                    p.Age,
+                    p.FavoriteColor.Id,
+                    p.FavoriteColor.Name,
+                    p.FavoriteColor.HexCode
+                })
+                .Select(g => new {
+                    g.Key.Age,
+                    g.Key.Id,
+                    ColorName = g.Key.Name,
+                    g.Key.HexCode,
+                    Count = g.Count()
+                })
+                .ToListAsync(cancellationToken);
+
+            return results
+                .Select(r => new {
+                    AgeRange = ageRanges.FirstOrDefault(ageRange => r.Age >= ageRange.From && (ageRange.To == null || r.Age <= ageRange.To)),
+                    r.Id,
+                    r.ColorName,
+                    r.HexCode,
+                    r.Count
                 })
                 .Where(x => x.AgeRange != null)
-                .GroupBy(x => new { x.AgeRange, x.FavoriteColor.Id, x.FavoriteColor.Name, x.FavoriteColor.HexCode })
-                .Select(g => new PatientFavoriteColorCountByAgeRange
-                {
-                    PatientsCount = g.Count(),
+                .GroupBy(x => new { x.AgeRange, x.Id, x.ColorName, x.HexCode })
+                .Select(g => new PatientFavoriteColorCountByAgeRange {
+                    PatientsCount = g.Sum(x => x.Count),
                     AgeRange = g.Key.AgeRange,
-                    FavoriteColor = new Color { Id = g.Key.Id, Name = g.Key.Name, HexCode = g.Key.HexCode }
+                    FavoriteColor = new Color { Id = g.Key.Id, Name = g.Key.ColorName, HexCode = g.Key.HexCode }
                 })
                 .OrderBy(x => x.AgeRange.From)
                 .ThenByDescending(x => x.PatientsCount)
                 .ToArray();
-
-            patientStatistics.PatientsCount = patientAgeAndFavoriteColors.Count();
-            patientStatistics.MaleCount = patientAgeAndFavoriteColors.Where(x => x.Gender == GenderEnum.Male.ToString()).Count();
-            patientStatistics.FemaleCount = patientAgeAndFavoriteColors.Where(x => x.Gender == GenderEnum.Female.ToString()).Count();
-            patientStatistics.PatientsWithColorCount = patientAgeAndFavoriteColors.Where(x => x.FavoriteColor != null).Count();
-            patientStatistics.PatientsWithNoColorsCount = patientAgeAndFavoriteColors.Where(x => x.FavoriteColor == null).Count();
-            patientStatistics.PatientsCountByColor = patientsCountByColor;
-            patientStatistics.PatientsCountByColorAndGender = patientsCountByColorAndGender;
-            patientStatistics.FavoriteColorPatientsCountByAgeRange = favoriteColorPatientCountByAgeRange;
-            return patientStatistics;
         }
     }
 }
